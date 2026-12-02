@@ -6,7 +6,7 @@
     <title>SplitPay Merchant</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
 </head>
 <body class="bg-gray-100 min-h-screen text-gray-800">
 
@@ -31,7 +31,7 @@
 
         <div class="bg-white rounded-2xl p-6 shadow flex flex-col items-center">
             <p class="font-semibold mb-3">Scan to Pay</p>
-            <div id="qrcode" class="p-2 bg-white"></div>
+            <div id="qrcode" class="p-2 bg-white min-h-[196px] flex items-center justify-center"></div>
             <p class="text-xs text-gray-500 mt-3 font-mono">{{ merchant_upi }}</p>
         </div>
     </div>
@@ -116,12 +116,7 @@
 <script>
     const merchantUpi = "{{ merchant_upi }}";
 
-    new QRCode(document.getElementById("qrcode"), {
-        text: `upi://pay?pa=${merchantUpi}&pn=Merchant`,
-        width: 180,
-        height: 180
-    });
-
+    // ---------- Helpers ----------
     function fmt(n) {
         return '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
     }
@@ -135,6 +130,27 @@
     function setText(id, v) {
         const el = document.getElementById(id);
         if (el) el.textContent = v;
+    }
+
+    // Animations are optional: never let a missing GSAP break the page
+    function animate(target, opts) {
+        try {
+            if (window.gsap) gsap.from(target, opts);
+        } catch (e) { console.warn('animation skipped', e); }
+    }
+
+    // ---------- QR (with fallback) ----------
+    function renderQR() {
+        const box = document.getElementById('qrcode');
+        const text = `upi://pay?pa=${merchantUpi}&pn=Merchant`;
+        try {
+            if (typeof QRCode === 'undefined') throw new Error('QRCode library not loaded');
+            new QRCode(box, { text: text, width: 180, height: 180 });
+        } catch (e) {
+            console.error('QR library failed, using fallback', e);
+            box.innerHTML = '<img alt="QR" width="180" height="180" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data='
+                + encodeURIComponent(text) + '">';
+        }
     }
 
     // ---------- Live payments ----------
@@ -181,7 +197,7 @@
             }).join('');
 
             if (lastCount !== -1 && list.length > lastCount) {
-                gsap.from('#payments > div:first-child', { y: -15, opacity: 0, duration: 0.5 });
+                animate('#payments > div:first-child', { y: -15, opacity: 0, duration: 0.5 });
                 loadStats();
             }
             lastCount = list.length;
@@ -208,7 +224,6 @@
             setText('st-chunks', d.chunks || 0);
             if (d.balance !== undefined) setText('balance', fmt(d.balance));
 
-            // chart
             const daily = d.daily || [];
             const max = Math.max(1, ...daily.map(x => Number(x.amount) || 0));
             document.getElementById('chart').innerHTML = daily.map(x => {
@@ -222,7 +237,6 @@
                 </div>`;
             }).join('');
 
-            // prefill saved bank details once
             if (!prefilled) {
                 if (d.bank_account) document.getElementById('se-acc').value = d.bank_account;
                 if (d.ifsc) document.getElementById('se-ifsc').value = d.ifsc;
@@ -279,12 +293,14 @@
         btn.textContent = 'Settle';
     }
 
-    // ---------- Start ----------
-    gsap.from('.bg-white, .bg-gradient-to-br', { opacity: 0, y: 12, duration: 0.5, stagger: 0.05 });
+    // ---------- Start (data first, decoration after) ----------
     loadStats();
     loadPayments();
     setInterval(loadPayments, 4000);
     setInterval(loadStats, 10000);
+
+    renderQR();
+    animate('.bg-white, .bg-gradient-to-br', { opacity: 0, y: 12, duration: 0.5, stagger: 0.05 });
 </script>
 
 </body>

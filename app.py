@@ -481,6 +481,39 @@ def merchant_settle():
 
     return jsonify({"status": "success", "utr": utr, "balance": user.balance})
 
+# ---------- Customer history ----------
+@app.route('/api/user/history')
+def user_history():
+    user = current_user()
+    if not user:
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
+
+    txns = Transaction.query.filter(
+        (Transaction.sender_upi == user.upi_id) | (Transaction.receiver_upi == user.upi_id)
+    ).order_by(Transaction.id.desc()).all()
+
+    out = []
+    for t in txns:
+        sent = t.sender_upi == user.upi_id
+        try:
+            splits = json.loads(t.split_data or '[]')
+        except Exception:
+            splits = []
+        try:
+            utrs = json.loads(t.split_utrs or '[]')
+        except Exception:
+            utrs = []
+        out.append({
+            "txn_id": t.txn_id,
+            "direction": "sent" if sent else "received",
+            "counterparty": t.receiver_upi if sent else t.sender_upi,
+            "amount": t.amount,
+            "splits": splits,
+            "utrs": utrs,
+            "timestamp": (t.timestamp + IST).strftime('%d %b %Y, %I:%M %p')
+        })
+
+    return jsonify({"status": "success", "transactions": out})
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5001, debug=True, ssl_context='adhoc')
