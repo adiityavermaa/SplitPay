@@ -5,303 +5,278 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SplitPay Merchant</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
 </head>
 <body class="bg-gray-100 min-h-screen text-gray-800">
 
-<div class="max-w-5xl mx-auto p-4 md:p-6 space-y-5">
-
-    <!-- Header -->
-    <div class="flex items-center justify-between">
-        <div>
-            <h1 class="text-2xl font-bold text-indigo-700">SplitPay Merchant</h1>
-            <p class="text-sm text-gray-500">UPI ID: <span class="font-mono font-semibold">{{ merchant_upi }}</span></p>
-        </div>
-        <a href="/logout" class="text-sm bg-white border px-4 py-2 rounded-lg shadow-sm hover:bg-gray-50">Logout</a>
+<!-- Header -->
+<div class="bg-gradient-to-r from-indigo-600 to-purple-600 text-white px-5 py-4 flex items-center justify-between">
+    <div>
+        <h1 class="text-lg font-bold">SplitPay Merchant</h1>
+        <p class="text-xs text-indigo-100">{{ merchant_upi }}</p>
     </div>
+    <div class="flex items-center gap-3">
+        <a href="/api/merchant/export" class="text-sm bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-lg">⬇ CSV</a>
+        <a href="/logout" class="text-sm bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-lg">Logout</a>
+    </div>
+</div>
+
+<div class="max-w-5xl mx-auto p-4 space-y-4">
 
     <!-- Balance + QR -->
-    <div class="grid md:grid-cols-2 gap-5">
-        <div class="bg-gradient-to-br from-indigo-600 to-purple-600 text-white rounded-2xl p-6 shadow">
-            <p class="text-sm opacity-80">Wallet Balance</p>
-            <p id="balance" class="text-4xl font-bold mt-1">₹0</p>
-            <p class="text-xs opacity-80 mt-3">Payments above ₹2,000 are auto-split into chunks of ₹2,000 or less.</p>
+    <div class="grid md:grid-cols-2 gap-4">
+        <div class="card bg-white rounded-2xl shadow p-5">
+            <p class="text-sm text-gray-500">Wallet Balance</p>
+            <p id="balance" class="text-4xl font-bold text-indigo-600 mt-1">₹0</p>
+            <p class="text-xs text-gray-400 mt-2">Payments above ₹2,000 arrive as split chunks.</p>
         </div>
-
-        <div class="bg-white rounded-2xl p-6 shadow flex flex-col items-center">
-            <p class="font-semibold mb-3">Scan to Pay</p>
-            <div id="qrcode" class="p-2 bg-white min-h-[196px] flex items-center justify-center"></div>
-            <p class="text-xs text-gray-500 mt-3 font-mono">{{ merchant_upi }}</p>
+        <div class="card bg-white rounded-2xl shadow p-5 flex flex-col items-center">
+            <p class="text-sm text-gray-500 mb-2">My Merchant QR</p>
+            <div id="qrcode" class="flex items-center justify-center min-h-[160px]"></div>
+            <p class="text-xs text-gray-400 mt-2">{{ merchant_upi }}</p>
         </div>
     </div>
 
     <!-- Stats -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div class="bg-white rounded-xl p-4 shadow">
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="card bg-white rounded-xl shadow p-4">
             <p class="text-xs text-gray-500">Today</p>
             <p id="st-today" class="text-xl font-bold">₹0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow">
+        <div class="card bg-white rounded-xl shadow p-4">
             <p class="text-xs text-gray-500">Last 7 Days</p>
             <p id="st-week" class="text-xl font-bold">₹0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow">
+        <div class="card bg-white rounded-xl shadow p-4">
             <p class="text-xs text-gray-500">This Month</p>
             <p id="st-month" class="text-xl font-bold">₹0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow">
+        <div class="card bg-white rounded-xl shadow p-4">
             <p class="text-xs text-gray-500">Total Received</p>
             <p id="st-total" class="text-xl font-bold">₹0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow">
+        <div class="card bg-white rounded-xl shadow p-4">
             <p class="text-xs text-gray-500">Payments</p>
             <p id="st-count" class="text-xl font-bold">0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow">
-            <p class="text-xs text-gray-500">Average Payment</p>
+        <div class="card bg-white rounded-xl shadow p-4">
+            <p class="text-xs text-gray-500">Avg Payment</p>
             <p id="st-avg" class="text-xl font-bold">₹0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow">
+        <div class="card bg-white rounded-xl shadow p-4">
             <p class="text-xs text-gray-500">Split Chunks</p>
             <p id="st-chunks" class="text-xl font-bold">0</p>
         </div>
-        <div class="bg-white rounded-xl p-4 shadow flex items-center justify-center">
-            <a href="/api/merchant/export" class="text-sm font-semibold text-indigo-600 hover:underline">⬇ Download CSV</a>
+        <div class="card bg-white rounded-xl shadow p-4">
+            <p class="text-xs text-gray-500">MDR Saved (simulated)</p>
+            <p id="st-saved" class="text-xl font-bold text-green-600">₹0</p>
         </div>
     </div>
 
-    <!-- Chart + Settle -->
-    <div class="grid md:grid-cols-2 gap-5">
-        <div class="bg-white rounded-2xl p-6 shadow">
-            <p class="font-semibold mb-4">Last 7 Days</p>
-            <div id="chart" class="flex items-end justify-between gap-2 h-44"></div>
-        </div>
-
-        <div class="bg-white rounded-2xl p-6 shadow">
-            <p class="font-semibold mb-4">Settle to Bank</p>
-            <div class="space-y-3">
-                <input id="se-acc" type="text" inputmode="numeric" placeholder="Bank account number"
-                       class="w-full border rounded-lg px-3 py-2 text-sm">
-                <input id="se-ifsc" type="text" placeholder="IFSC code"
-                       class="w-full border rounded-lg px-3 py-2 text-sm uppercase">
-                <input id="se-amt" type="number" min="1" placeholder="Amount (₹)"
-                       class="w-full border rounded-lg px-3 py-2 text-sm">
-                <input id="se-pin" type="password" inputmode="numeric" maxlength="4" placeholder="UPI PIN"
-                       class="w-full border rounded-lg px-3 py-2 text-sm">
-                <button onclick="settle()" id="se-btn"
-                        class="w-full bg-indigo-600 text-white font-semibold py-2 rounded-lg hover:bg-indigo-700">
-                    Settle
-                </button>
-                <p id="se-msg" class="text-sm"></p>
-            </div>
-        </div>
+    <!-- Chart -->
+    <div class="card bg-white rounded-2xl shadow p-5">
+        <p class="font-semibold mb-3">Last 7 Days</p>
+        <div id="chart" class="flex items-end gap-2 h-40"></div>
     </div>
 
-    <!-- Live payments -->
-    <div class="bg-white rounded-2xl p-6 shadow">
-        <div class="flex items-center justify-between mb-4">
-            <p class="font-semibold">Live Payments</p>
-            <span class="flex items-center text-xs text-green-600">
-                <span class="w-2 h-2 bg-green-500 rounded-full mr-1 animate-pulse"></span>Live
-            </span>
+    <!-- Settle to bank -->
+    <div class="card bg-white rounded-2xl shadow p-5">
+        <p class="font-semibold mb-3">Settle to Bank</p>
+        <div class="grid md:grid-cols-4 gap-3">
+            <input id="se-acc" type="text" placeholder="Account number" class="border rounded-lg px-3 py-2 text-sm">
+            <input id="se-ifsc" type="text" placeholder="IFSC" class="border rounded-lg px-3 py-2 text-sm uppercase">
+            <input id="se-amt" type="number" placeholder="Amount" class="border rounded-lg px-3 py-2 text-sm">
+            <input id="se-pin" type="password" maxlength="4" inputmode="numeric" placeholder="UPI PIN" class="border rounded-lg px-3 py-2 text-sm">
         </div>
+        <button id="se-btn" onclick="settle()" class="mt-3 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-lg text-sm font-semibold">Settle Now</button>
+        <p id="se-msg" class="text-sm mt-2"></p>
+    </div>
+
+    <!-- Payments -->
+    <div class="card bg-white rounded-2xl shadow p-5">
+        <p class="font-semibold mb-3">Payments Received</p>
         <div id="payments" class="space-y-3">
-            <p class="text-sm text-gray-400">No payments yet.</p>
+            <p class="text-sm text-gray-400">No payments yet</p>
         </div>
     </div>
-
 </div>
 
 <script>
     const merchantUpi = "{{ merchant_upi }}";
+    let prefilled = false;
 
-    // ---------- Helpers ----------
     function fmt(n) {
-        return '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+        n = Number(n || 0);
+        return '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
     }
-
     function esc(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        }[c]));
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
-
     function setText(id, v) {
         const el = document.getElementById(id);
         if (el) el.textContent = v;
     }
-
-    // Animations are optional: never let a missing GSAP break the page
-    function animate(target, opts) {
+    function animate() {
         try {
-            if (window.gsap) gsap.from(target, opts);
-        } catch (e) { console.warn('animation skipped', e); }
+            if (window.gsap) gsap.fromTo('.card', { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, stagger: 0.05 });
+        } catch (e) {}
     }
 
-    // ---------- QR (with fallback) ----------
+    // ---------- QR ----------
     function renderQR() {
         const box = document.getElementById('qrcode');
         const text = `upi://pay?pa=${merchantUpi}&pn=Merchant`;
+        box.innerHTML = '';
         try {
-            if (typeof QRCode === 'undefined') throw new Error('QRCode library not loaded');
-            new QRCode(box, { text: text, width: 180, height: 180 });
+            if (typeof QRCode === 'undefined') throw new Error('qrcodejs not loaded');
+            new QRCode(box, { text: text, width: 160, height: 160 });
         } catch (e) {
-            console.error('QR library failed, using fallback', e);
-            box.innerHTML = '<img alt="QR" width="180" height="180" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data='
-                + encodeURIComponent(text) + '">';
+            console.warn('QR fallback', e);
+            box.innerHTML = `<img width="160" height="160" alt="QR" src="https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(text)}">`;
         }
     }
 
-    // ---------- Live payments ----------
-    let lastCount = -1;
-
+    // ---------- Payments ----------
     async function loadPayments() {
         try {
             const res = await fetch('/api/merchant/received');
-            const data = await res.json();
-            if (data.status !== 'success') return;
+            const d = await res.json();
+            if (d.balance !== undefined) setText('balance', fmt(d.balance));
 
-            setText('balance', fmt(data.balance));
-
+            const list = d.transactions || d.payments || d.received || [];
             const box = document.getElementById('payments');
-            const list = data.transactions || [];
-
             if (!list.length) {
-                box.innerHTML = '<p class="text-sm text-gray-400">No payments yet.</p>';
-                lastCount = 0;
+                box.innerHTML = '<p class="text-sm text-gray-400">No payments yet</p>';
                 return;
             }
-
-            box.innerHTML = list.map(t => {
-                const splits = Array.isArray(t.splits) ? t.splits : [];
-                const utrs = Array.isArray(t.utrs) ? t.utrs : [];
-                const chunkInfo = splits.length > 1
-                    ? `<p class="text-xs text-indigo-600 mt-1">Split into ${splits.length} chunks: ${splits.map(s => fmt(s)).join(' + ')}</p>`
-                    : '';
-                const utrInfo = utrs.length
-                    ? `<p class="text-[11px] text-gray-400 mt-1 font-mono break-all">UTR: ${utrs.map(esc).join(', ')}</p>`
-                    : '';
+            box.innerHTML = list.map(p => {
+                let splits = p.splits || p.split || [];
+                let utrs = p.utrs || [];
+                if (typeof splits === 'string') { try { splits = JSON.parse(splits); } catch (e) { splits = []; } }
+                if (typeof utrs === 'string') { try { utrs = JSON.parse(utrs); } catch (e) { utrs = []; } }
+                const who = p.sender || p.sender_upi || p.counterparty || 'Customer';
+                const chunks = splits.length > 1
+                    ? `<div class="mt-2 text-xs text-gray-500">${splits.map((s, i) =>
+                        `<div>Chunk ${i + 1}: <b>${fmt(s)}</b>${utrs[i] ? ' · UTR ' + esc(utrs[i]) : ''}</div>`).join('')}</div>`
+                    : (utrs[0] ? `<div class="mt-1 text-xs text-gray-500">UTR ${esc(utrs[0])}</div>` : '');
                 return `
                 <div class="border rounded-xl p-3">
-                    <div class="flex justify-between items-start">
+                    <div class="flex justify-between items-center">
                         <div>
-                            <p class="text-sm font-semibold">${esc(t.sender_upi)}</p>
-                            <p class="text-xs text-gray-400">${esc(t.timestamp)} · #${esc(t.txn_id)}</p>
+                            <p class="text-sm font-semibold">${esc(who)}</p>
+                            <p class="text-xs text-gray-400">${esc(p.timestamp || '')}${p.txn_id ? ' · ' + esc(p.txn_id) : ''}</p>
                         </div>
-                        <p class="text-green-600 font-bold">+${fmt(t.amount)}</p>
+                        <div class="text-right">
+                            <p class="font-bold text-green-600">+${fmt(p.amount)}</p>
+                            ${splits.length > 1 ? `<span class="text-[10px] bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full">${splits.length} chunks</span>` : ''}
+                        </div>
                     </div>
-                    ${chunkInfo}
-                    ${utrInfo}
+                    ${chunks}
                 </div>`;
             }).join('');
-
-            if (lastCount !== -1 && list.length > lastCount) {
-                animate('#payments > div:first-child', { y: -15, opacity: 0, duration: 0.5 });
-                loadStats();
-            }
-            lastCount = list.length;
-        } catch (e) {
-            console.error('received error', e);
-        }
+        } catch (e) { console.error('payments error', e); }
     }
 
-    // ---------- Stats + chart ----------
-    let prefilled = false;
+    // ---------- MDR saved ----------
+    async function loadSaved() {
+        try {
+            const res = await fetch('/api/merchant/saved');
+            const d = await res.json();
+            if (d.status === 'success') setText('st-saved', fmt(d.saved));
+        } catch (e) { console.error('saved error', e); }
+    }
+
+    // ---------- Stats ----------
+    function renderChart(daily) {
+        const chart = document.getElementById('chart');
+        let items = [];
+        if (Array.isArray(daily)) {
+            items = daily.map((x, i) => (typeof x === 'object')
+                ? { label: x.label || x.date || x.day || String(i + 1), value: Number(x.amount ?? x.total ?? x.value ?? 0) }
+                : { label: String(i + 1), value: Number(x) });
+        } else if (daily && typeof daily === 'object') {
+            items = Object.keys(daily).map(k => ({ label: k, value: Number(daily[k]) }));
+        }
+        if (!items.length) { chart.innerHTML = '<p class="text-sm text-gray-400">No data</p>'; return; }
+        const max = Math.max(...items.map(i => i.value), 1);
+        chart.innerHTML = items.map(i => `
+            <div class="flex-1 flex flex-col items-center justify-end h-full">
+                <span class="text-[10px] text-gray-500 mb-1">${i.value ? fmt(i.value) : ''}</span>
+                <div class="w-full bg-indigo-500 rounded-t" style="height:${Math.max(i.value / max * 100, i.value ? 4 : 1)}%"></div>
+                <span class="text-[10px] text-gray-400 mt-1">${esc(String(i.label).slice(-5))}</span>
+            </div>`).join('');
+    }
 
     async function loadStats() {
         try {
             const res = await fetch('/api/merchant/stats');
             const d = await res.json();
-            if (d.status && d.status !== 'success') return;
-
+            if (d.balance !== undefined) setText('balance', fmt(d.balance));
             setText('st-today', fmt(d.today));
             setText('st-week', fmt(d.week));
             setText('st-month', fmt(d.month));
             setText('st-total', fmt(d.total));
             setText('st-count', d.count || 0);
-            setText('st-avg', fmt(d.average));
+            setText('st-avg', fmt(d.average ?? d.avg));
             setText('st-chunks', d.chunks || 0);
-            if (d.balance !== undefined) setText('balance', fmt(d.balance));
-
-            const daily = d.daily || [];
-            const max = Math.max(1, ...daily.map(x => Number(x.amount) || 0));
-            document.getElementById('chart').innerHTML = daily.map(x => {
-                const amt = Number(x.amount) || 0;
-                const h = Math.max(amt > 0 ? 6 : 2, Math.round((amt / max) * 140));
-                return `
-                <div class="flex flex-col items-center flex-1">
-                    <span class="text-[10px] text-gray-500 mb-1">${amt ? fmt(amt) : ''}</span>
-                    <div class="w-full rounded-t bg-indigo-500" style="height:${h}px"></div>
-                    <span class="text-[10px] text-gray-500 mt-1">${esc(x.label)}</span>
-                </div>`;
-            }).join('');
+            loadSaved();
+            renderChart(d.daily || d.last7 || d.week_data);
 
             if (!prefilled) {
-                if (d.bank_account) document.getElementById('se-acc').value = d.bank_account;
-                if (d.ifsc) document.getElementById('se-ifsc').value = d.ifsc;
+                const acc = d.bank_account || d.account_no;
+                const ifsc = d.ifsc_code || d.ifsc;
+                if (acc) document.getElementById('se-acc').value = acc;
+                if (ifsc) document.getElementById('se-ifsc').value = ifsc;
                 prefilled = true;
             }
-        } catch (e) {
-            console.error('stats error', e);
-        }
+        } catch (e) { console.error('stats error', e); }
     }
 
-    // ---------- Settle to bank ----------
+    // ---------- Settle ----------
     async function settle() {
         const msg = document.getElementById('se-msg');
         const btn = document.getElementById('se-btn');
-        const account_no = document.getElementById('se-acc').value.trim();
-        const ifsc = document.getElementById('se-ifsc').value.trim().toUpperCase();
-        const amount = parseFloat(document.getElementById('se-amt').value);
-        const pin = document.getElementById('se-pin').value.trim();
-
-        msg.className = 'text-sm text-red-600';
-
-        if (!account_no || !ifsc) { msg.textContent = 'Enter bank account and IFSC.'; return; }
-        if (!amount || amount <= 0) { msg.textContent = 'Enter a valid amount.'; return; }
-        if (pin.length !== 4) { msg.textContent = 'Enter your 4-digit UPI PIN.'; return; }
-
+        const payload = {
+            account_no: document.getElementById('se-acc').value.trim(),
+            ifsc: document.getElementById('se-ifsc').value.trim().toUpperCase(),
+            amount: document.getElementById('se-amt').value,
+            pin: document.getElementById('se-pin').value
+        };
+        msg.className = 'text-sm mt-2 text-gray-500';
+        msg.textContent = 'Processing...';
         btn.disabled = true;
-        btn.textContent = 'Settling...';
-
         try {
             const res = await fetch('/api/merchant/settle', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pin, amount, account_no, ifsc })
+                body: JSON.stringify(payload)
             });
-            const data = await res.json();
-
-            if (data.status === 'success') {
-                msg.className = 'text-sm text-green-600';
-                msg.textContent = `Settled ${fmt(amount)} to bank. UTR: ${data.utr}`;
+            const d = await res.json();
+            if (d.status === 'success') {
+                msg.className = 'text-sm mt-2 text-green-600';
+                msg.textContent = d.message || 'Settled successfully';
                 document.getElementById('se-amt').value = '';
                 document.getElementById('se-pin').value = '';
-                if (data.balance !== undefined) setText('balance', fmt(data.balance));
-                loadStats();
-                loadPayments();
+                loadStats(); loadPayments();
             } else {
-                msg.textContent = data.message || data.error || 'Settlement failed.';
-                document.getElementById('se-pin').value = '';
+                msg.className = 'text-sm mt-2 text-red-600';
+                msg.textContent = d.message || 'Settlement failed';
             }
         } catch (e) {
-            msg.textContent = 'Network error.';
+            msg.className = 'text-sm mt-2 text-red-600';
+            msg.textContent = 'Network error';
         }
-
         btn.disabled = false;
-        btn.textContent = 'Settle';
     }
 
-    // ---------- Start (data first, decoration after) ----------
+    // ---------- Start ----------
     loadStats();
     loadPayments();
+    renderQR();
+    animate();
     setInterval(loadPayments, 4000);
     setInterval(loadStats, 10000);
-
-    renderQR();
-    animate('.bg-white, .bg-gradient-to-br', { opacity: 0, y: 12, duration: 0.5, stagger: 0.05 });
 </script>
-
 </body>
 </html>

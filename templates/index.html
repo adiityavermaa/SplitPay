@@ -69,13 +69,6 @@
         <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Payments Made</p><p id="st-count" class="text-xl font-bold">0</p></div>
         <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Average Payment</p><p id="st-avg" class="text-xl font-bold">₹0</p></div>
         <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Split Chunks</p><p id="st-chunks" class="text-xl font-bold">0</p></div>
-        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">MDR Saved (simulated)</p><p id="st-saved" class="text-xl font-bold text-green-600">₹0</p></div>
-    </div>
-
-    <!-- Chart -->
-    <div class="bg-white rounded-2xl p-6 shadow">
-        <p class="font-semibold mb-4">Spending – Last 7 Days</p>
-        <div id="chart" class="flex items-end justify-between gap-2 h-44"></div>
     </div>
 
     <!-- History -->
@@ -362,20 +355,6 @@ async function loadStats() {
         setText('st-count', d.count || 0);
         setText('st-avg', fmt(d.average));
         setText('st-chunks', d.chunks || 0);
-        setText('st-saved', fmt(d.saved));
-
-        const daily = d.daily || [];
-        const max = Math.max(1, ...daily.map(x => Number(x.amount) || 0));
-        document.getElementById('chart').innerHTML = daily.map(x => {
-            const amt = Number(x.amount) || 0;
-            const h = Math.max(amt > 0 ? 6 : 2, Math.round((amt / max) * 140));
-            return `
-            <div class="flex flex-col items-center flex-1">
-                <span class="text-[10px] text-gray-500 mb-1">${amt ? fmt(amt) : ''}</span>
-                <div class="w-full rounded-t bg-indigo-500" style="height:${h}px"></div>
-                <span class="text-[10px] text-gray-500 mt-1">${esc(x.label)}</span>
-            </div>`;
-        }).join('');
     } catch (e) { console.error('stats error', e); }
 }
 

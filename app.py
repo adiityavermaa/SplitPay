@@ -1,3 +1,4 @@
+import os
 import re
 import io
 import csv
@@ -7,121 +8,210 @@ import random
 from datetime import datetime, timedelta
 from urllib.parse import unquote
 
-from flask import Flask, render_template, request, jsonify, session, redirect, Response
-from sqlalchemy import inspect
+from dotenv import load_dotenv
+from flask import (Flask, render_template, request, jsonify,
+                   session, redirect, Response)
+from sqlalchemy import inspect, or_
+
 from models import db, User, Transaction
 
+load_dotenv()
+
 app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///splitpay.db'
+
+# ---------- Config ----------
+db_url = os.environ.get('DATABASE_URL', 'sqlite:///splitpay.db')
+if db_url.startswith('postgres://'):
+    db_url = db_url.replace('postgres://', 'postgresql://', 1)
+
+app.config['SQLALCHEMY_DATABASE_URI'] = db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True, 'pool_recycle': 300}
 app.secret_key = 'splitpay_super_secret_key'
 
 db.init_app(app)
 
 SPLIT_LIMIT = 2000
 IST = timedelta(hours=5, minutes=30)
+FIXED_OTP = '123456'
 
 
+# ---------- DB init ----------
 def init_db():
-    with app.app_context():
+    db.create_all()
+    inspector = inspect(db.engine)
+
+    # If a table is missing columns, drop and recreate everything
+    needs_reset = False
+    for model in (User, Transaction):
+        table = model.__table__
+        if inspector.has_table(table.name):
+            existing = {c['name'] for c in inspector.get_columns(table.name)}
+            wanted = {c.name for c in table.columns}
+            if not wanted.issubset(existing):
+                needs_reset = True
+    if needs_reset:
+        db.drop_all()
         db.create_all()
-        insp = inspect(db.engine)
-        user_cols = [c['name'] for c in insp.get_columns('users')]
-        txn_cols = [c['name'] for c in insp.get_columns('transactions')]
 
-        if 'bank_account' not in user_cols or 'split_utrs' not in txn_cols:
-            db.drop_all()
-            db.create_all()
-
-        if not User.query.filter_by(upi_id='cafe.mocha@mockupi').first():
-            merchant = User(
-                phone='9999999999',
-                upi_id='cafe.mocha@mockupi',
-                upi_pin='1234',
-                role='merchant',
-                bank_account='1234567890',
-                ifsc_code='MOCK0001234'
-            )
-            db.session.add(merchant)
-            db.session.commit()
+    if not User.query.filter_by(upi_id='cafe.mocha@mockupi').first():
+        db.session.add(User(phone='9999999999', upi_id='cafe.mocha@mockupi',
+                            upi_pin='1234', balance=0.0, role='merchant'))
+        db.session.commit()
 
 
-init_db()
-
-
-# ---------------- HELPERS ----------------
-
+# ---------- Helpers ----------
 def current_user():
-    if 'user_phone' not in session:
+    uid = session.get('user_id')
+    if not uid:
         return None
-    return User.query.filter_by(phone=session['user_phone']).first()
+    return db.session.get(User, uid)
 
 
 def merchant_only():
     user = current_user()
-    if not user or user.role != 'merchant':
-        return None
-    return user
+    if user and user.role == 'merchant':
+        return user
+    return None
+
+
+def home_for(user):
+    return '/merchant' if user.role == 'merchant' else '/'
 
 
 def clean_upi(value):
-    """Finds name@bank inside a plain ID or a full upi://pay?pa=... QR string."""
-    value = unquote((value or '').strip())
-    m = re.search(r'[\w.\-]+@[\w.\-]+', value)
-    return m.group(0).lower() if m else ''
+    """Accepts 'name@bank' or a full upi://pay?pa=name@bank&... string."""
+    value = unquote(str(value or '')).strip()
+    m = re.search(r'pa=([^&]+)', value)
+    if m:
+        value = m.group(1)
+    return value.strip().lower()
+
+
+def parse_amount(value):
+    try:
+        amt = round(float(value), 2)
+    except (TypeError, ValueError):
+        return None
+    return amt if amt > 0 else None
 
 
 def split_amount(amount):
     chunks = []
-    remaining = amount
+    remaining = round(float(amount), 2)
     while remaining > SPLIT_LIMIT:
         chunks.append(float(SPLIT_LIMIT))
-        remaining -= SPLIT_LIMIT
+        remaining = round(remaining - SPLIT_LIMIT, 2)
     if remaining > 0:
-        chunks.append(round(remaining, 2))
-    utrs = [str(random.randint(10**11, 10**12 - 1)) for _ in chunks]
-    return chunks, utrs
+        chunks.append(remaining)
+    return chunks
 
 
-def home_for(user, needs_pin=False):
-    if needs_pin:
-        return '/setup-pin'
-    if user.role == 'merchant':
-        return '/merchant'
-    return '/'
+def make_utr():
+    return ''.join(random.choices('0123456789', k=12))
 
 
-# ---------------- PAGES ----------------
+def to_ist(dt):
+    return dt + IST if dt else None
 
+
+def load_list(text):
+    try:
+        data = json.loads(text or '[]')
+        return data if isinstance(data, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def totals(txns):
+    """Shared stats for a list of transactions."""
+    today = (datetime.utcnow() + IST).date()
+    week_start = today - timedelta(days=6)
+    month_start = today.replace(day=1)
+
+    t_today = t_week = t_month = t_total = 0.0
+    chunks = 0
+    daily = {(week_start + timedelta(days=i)): 0.0 for i in range(7)}
+
+    for t in txns:
+        amt = float(t.amount or 0)
+        d = to_ist(t.timestamp).date()
+        t_total += amt
+        chunks += len(load_list(t.split_data))
+        if d == today:
+            t_today += amt
+        if d >= week_start:
+            t_week += amt
+        if d >= month_start:
+            t_month += amt
+        if d in daily:
+            daily[d] += amt
+
+    count = len(txns)
+    return {
+        "today": round(t_today, 2),
+        "week": round(t_week, 2),
+        "month": round(t_month, 2),
+        "total": round(t_total, 2),
+        "count": count,
+        "average": round(t_total / count, 2) if count else 0,
+        "chunks": chunks,
+        "daily": [{"label": d.strftime('%d/%m'), "amount": round(v, 2)}
+                  for d, v in sorted(daily.items())],
+    }
+
+
+def record_txn(sender, receiver, amount):
+    chunks = split_amount(amount)
+    utrs = [make_utr() for _ in chunks]
+    txn = Transaction(txn_id=uuid.uuid4().hex[:8], sender_upi=sender,
+                      receiver_upi=receiver, amount=amount,
+                      split_data=json.dumps(chunks), split_utrs=json.dumps(utrs))
+    db.session.add(txn)
+    return txn, chunks, utrs
+
+
+def csv_response(rows, header, filename):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows(rows)
+    return Response(buf.getvalue(), mimetype='text/csv',
+                    headers={"Content-Disposition": f"attachment; filename={filename}"})
+
+
+# ---------- Pages ----------
 @app.route('/')
 def index():
-    if 'user_phone' not in session:
-        return redirect('/login')
     user = current_user()
     if not user:
-        session.clear()
         return redirect('/login')
     if not user.upi_pin:
         return redirect('/setup-pin')
     if user.role == 'merchant':
         return redirect('/merchant')
-
-    transactions = Transaction.query.filter(
-        (Transaction.sender_upi == user.upi_id) | (Transaction.receiver_upi == user.upi_id)
-    ).order_by(Transaction.timestamp.desc()).all()
-
-    return render_template('index.html', transactions=transactions)
+    txns = (Transaction.query
+            .filter(or_(Transaction.sender_upi == user.upi_id,
+                        Transaction.receiver_upi == user.upi_id))
+            .order_by(Transaction.id.desc()).limit(50).all())
+    return render_template('index.html', user=user, upi_id=user.upi_id, transactions=txns)
 
 
 @app.route('/login')
 def login():
+    user = current_user()
+    if user and user.upi_pin:
+        return redirect(home_for(user))
     return render_template('login.html')
 
 
 @app.route('/setup-pin')
 def setup_pin():
-    if 'user_phone' not in session:
+    user = current_user()
+    if not user:
         return redirect('/login')
+    if user.upi_pin:
+        return redirect(home_for(user))
     return render_template('setup_pin.html')
 
 
@@ -134,386 +224,316 @@ def logout():
 @app.route('/merchant')
 def merchant():
     user = current_user()
-    if not user or user.role != 'merchant':
+    if not user:
         return redirect('/login')
+    if user.role != 'merchant':
+        return redirect('/')
     return render_template('merchant.html', merchant_upi=user.upi_id)
 
 
-# ---------------- AUTH APIs ----------------
-
+# ---------- Auth APIs ----------
 @app.route('/api/request-otp', methods=['POST'])
 def request_otp():
-    data = request.json or {}
-    phone = data.get('phone')
-    if not phone or len(phone) != 10:
-        return jsonify({"status": "error", "message": "Invalid phone number"}), 400
+    data = request.get_json(silent=True) or {}
+    phone = str(data.get('phone', '')).strip()
+    if not (phone.isdigit() and len(phone) == 10):
+        return jsonify({"status": "error", "message": "Enter a valid 10-digit phone number"}), 400
     return jsonify({"status": "success", "message": "OTP sent"})
 
 
 @app.route('/api/verify-otp', methods=['POST'])
 def verify_otp():
-    data = request.json or {}
-    phone = data.get('phone')
-    otp = data.get('otp')
+    data = request.get_json(silent=True) or {}
+    phone = str(data.get('phone', '')).strip()
+    otp = str(data.get('otp', '')).strip()
 
-    if otp != "123456":
+    if not (phone.isdigit() and len(phone) == 10):
+        return jsonify({"status": "error", "message": "Invalid phone number"}), 400
+    if otp != FIXED_OTP:
         return jsonify({"status": "error", "message": "Invalid OTP"}), 400
 
     user = User.query.filter_by(phone=phone).first()
     if not user:
-        user = User(phone=phone, upi_id=f"user{phone[-4:]}@mockupi")
+        upi_id = f"user{phone[-4:]}@mockupi"
+        if User.query.filter_by(upi_id=upi_id).first():
+            upi_id = f"user{phone[-6:]}@mockupi"
+        user = User(phone=phone, upi_id=upi_id, role='customer')
         db.session.add(user)
         db.session.commit()
 
-    session['user_phone'] = phone
-    needs_pin = not user.upi_pin
-    target = home_for(user, needs_pin)
-
-    return jsonify({
-        "status": "success",
-        "needs_pin": needs_pin,
-        "role": user.role,
-        "redirect": target,
-        "redirect_url": target,
-        "next": target,
-        "url": target
-    })
+    session['user_id'] = user.id
+    redirect_to = home_for(user) if user.upi_pin else '/setup-pin'
+    return jsonify({"status": "success", "redirect": redirect_to})
 
 
 @app.route('/api/set-pin', methods=['POST'])
 def set_pin():
     user = current_user()
     if not user:
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
+    if user.upi_pin:
+        return jsonify({"status": "error", "message": "PIN already set"}), 400
 
-    data = request.json or {}
-    pin = data.get('pin')
-    role = data.get('role', 'customer')
+    data = request.get_json(silent=True) or {}
+    pin = str(data.get('pin') or data.get('upi_pin') or '').strip()
+    role = str(data.get('role') or 'customer').strip().lower()
 
-    if not pin or len(pin) != 4 or not pin.isdigit():
+    if not (pin.isdigit() and len(pin) == 4):
         return jsonify({"status": "error", "message": "PIN must be 4 digits"}), 400
+    if role not in ('customer', 'merchant'):
+        role = 'customer'
 
     user.upi_pin = pin
     user.role = role
     db.session.commit()
-
-    target = home_for(user)
-    return jsonify({
-        "status": "success",
-        "role": user.role,
-        "redirect": target,
-        "redirect_url": target,
-        "next": target,
-        "url": target
-    })
+    return jsonify({"status": "success", "redirect": home_for(user)})
 
 
-# ---------------- BALANCE APIs ----------------
-
+# ---------- Wallet APIs ----------
 @app.route('/api/get-balance')
 def get_balance():
-    if 'user_phone' not in session:
-        return jsonify({"error": "Unauthorized"}), 401
-    user = User.query.filter_by(phone=session['user_phone']).first()
+    user = current_user()
     if not user:
-        return jsonify({"error": "User not found"}), 404
-    return jsonify({"upi_id": user.upi_id})
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
+    return jsonify({"status": "success", "upi_id": user.upi_id})
 
 
 @app.route('/api/check-balance', methods=['POST'])
 def check_balance():
-    if 'user_phone' not in session:
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+    user = current_user()
+    if not user:
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
+    data = request.get_json(silent=True) or {}
+    pin = str(data.get('pin', '')).strip()
+    if pin != (user.upi_pin or ''):
+        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
+    return jsonify({"status": "success", "balance": round(float(user.balance or 0), 2)})
 
-    data = request.json or {}
-    pin = data.get('pin')
-    user = User.query.filter_by(phone=session['user_phone']).first()
-
-    if not user or user.upi_pin != pin:
-        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 400
-
-    return jsonify({"status": "success", "balance": user.balance})
-
-
-# ---------------- PAYMENT APIs ----------------
 
 @app.route('/api/pay', methods=['POST'])
 def pay():
-    sender = current_user()
-    if not sender:
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+    user = current_user()
+    if not user:
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
 
-    data = request.json or {}
-    # index.html sends the receiver as "receiver"
-    receiver_upi = clean_upi(data.get('receiver') or data.get('receiver_upi'))
-    pin = data.get('pin')
-    try:
-        amount = float(data.get('amount', 0))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Invalid amount"}), 400
+    data = request.get_json(silent=True) or {}
+    receiver_id = clean_upi(data.get('receiver') or data.get('receiver_upi') or data.get('upi_id'))
+    amount = parse_amount(data.get('amount'))
+    pin = str(data.get('pin', '')).strip()
 
-    if sender.upi_pin != pin:
-        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 400
-    if amount <= 0:
-        return jsonify({"status": "error", "message": "Invalid amount"}), 400
-    if amount > sender.balance:
+    if pin != (user.upi_pin or ''):
+        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
+    if amount is None:
+        return jsonify({"status": "error", "message": "Enter a valid amount"}), 400
+
+    receiver = User.query.filter_by(upi_id=receiver_id).first()
+    if not receiver:
+        return jsonify({"status": "error", "message": f"Receiver not found: '{receiver_id}'"}), 404
+    if receiver.id == user.id:
+        return jsonify({"status": "error", "message": "You cannot pay yourself"}), 400
+    if float(user.balance or 0) < amount:
         return jsonify({"status": "error", "message": "Insufficient balance"}), 400
 
-    receiver = User.query.filter(db.func.lower(User.upi_id) == receiver_upi).first()
-    if not receiver:
-        return jsonify({"status": "error", "message": f"Receiver not found: '{receiver_upi}'"}), 404
-    if receiver.id == sender.id:
-        return jsonify({"status": "error", "message": "Cannot pay yourself"}), 400
-
-    chunks, utrs = split_amount(amount)
-
-    sender.balance -= amount
-    receiver.balance += amount
-
-    txn = Transaction(
-        txn_id=str(uuid.uuid4())[:8],
-        sender_upi=sender.upi_id,
-        receiver_upi=receiver.upi_id,
-        amount=amount,
-        split_data=json.dumps(chunks),
-        split_utrs=json.dumps(utrs)
-    )
-    db.session.add(txn)
+    user.balance = round(float(user.balance) - amount, 2)
+    receiver.balance = round(float(receiver.balance or 0) + amount, 2)
+    txn, chunks, utrs = record_txn(user.upi_id, receiver.upi_id, amount)
     db.session.commit()
 
-    return jsonify({
-        "status": "success",
-        "txn_id": txn.txn_id,
-        "splits": chunks,
-        "utrs": utrs,
-        "amount": amount
-    })
+    return jsonify({"status": "success", "txn_id": txn.txn_id,
+                    "splits": chunks, "utrs": utrs, "amount": amount})
 
 
 @app.route('/api/bank_transfer', methods=['POST'])
 def bank_transfer():
-    sender = current_user()
-    if not sender:
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+    user = current_user()
+    if not user:
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
 
-    data = request.json or {}
-    # index.html sends the account number as "account_no"
-    account = (data.get('account_no') or data.get('account') or '').strip()
-    ifsc = (data.get('ifsc') or '').strip().upper()
-    pin = data.get('pin')
-    try:
-        amount = float(data.get('amount', 0))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Invalid amount"}), 400
+    data = request.get_json(silent=True) or {}
+    account_no = str(data.get('account_no', '')).strip()
+    ifsc = str(data.get('ifsc', '')).strip().upper()
+    amount = parse_amount(data.get('amount'))
+    pin = str(data.get('pin', '')).strip()
 
-    if sender.upi_pin != pin:
-        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 400
-    if amount <= 0 or amount > sender.balance:
-        return jsonify({"status": "error", "message": "Invalid amount or insufficient balance"}), 400
+    if pin != (user.upi_pin or ''):
+        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
+    if not account_no or not ifsc:
+        return jsonify({"status": "error", "message": "Account number and IFSC required"}), 400
+    if amount is None:
+        return jsonify({"status": "error", "message": "Enter a valid amount"}), 400
+    if float(user.balance or 0) < amount:
+        return jsonify({"status": "error", "message": "Insufficient balance"}), 400
 
-    receiver = User.query.filter_by(bank_account=account, ifsc_code=ifsc).first()
-    if not receiver:
-        return jsonify({"status": "error", "message": "Bank account not found"}), 404
-    if receiver.id == sender.id:
-        return jsonify({"status": "error", "message": "Cannot pay yourself"}), 400
-
-    chunks, utrs = split_amount(amount)
-
-    sender.balance -= amount
-    receiver.balance += amount
-
-    txn = Transaction(
-        txn_id=str(uuid.uuid4())[:8],
-        sender_upi=sender.upi_id,
-        receiver_upi=receiver.upi_id,
-        amount=amount,
-        split_data=json.dumps(chunks),
-        split_utrs=json.dumps(utrs)
-    )
-    db.session.add(txn)
+    user.balance = round(float(user.balance) - amount, 2)
+    txn, chunks, utrs = record_txn(user.upi_id, f"BANK-{account_no}", amount)
     db.session.commit()
 
-    return jsonify({"status": "success", "txn_id": txn.txn_id, "splits": chunks, "utrs": utrs})
+    return jsonify({"status": "success", "txn_id": txn.txn_id,
+                    "splits": chunks, "utrs": utrs, "amount": amount})
 
 
-# ---------------- MERCHANT APIs ----------------
-
+# ---------- Merchant APIs ----------
 @app.route('/api/merchant/received')
 def merchant_received():
-    user = current_user()
-    if not user or user.role != 'merchant':
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+    user = merchant_only()
+    if not user:
+        return jsonify({"status": "error", "message": "Merchants only"}), 403
 
-    txns = Transaction.query.filter_by(receiver_upi=user.upi_id)\
-        .order_by(Transaction.timestamp.desc()).all()
-
-    return jsonify({
-        "status": "success",
-        "balance": user.balance,
-        "transactions": [{
-            "txn_id": t.txn_id,
-            "sender_upi": t.sender_upi,
-            "amount": t.amount,
-            "splits": json.loads(t.split_data) if t.split_data else [],
-            "utrs": json.loads(t.split_utrs) if t.split_utrs else [],
-            "timestamp": t.timestamp.strftime("%d %b %Y, %I:%M %p")
-        } for t in txns]
-    })
+    txns = (Transaction.query.filter_by(receiver_upi=user.upi_id)
+            .order_by(Transaction.id.desc()).limit(50).all())
+    out = [{
+        "txn_id": t.txn_id,
+        "sender": t.sender_upi,
+        "amount": t.amount,
+        "splits": load_list(t.split_data),
+        "utrs": load_list(t.split_utrs),
+        "timestamp": to_ist(t.timestamp).strftime('%d %b %Y, %I:%M %p'),
+    } for t in txns]
+    return jsonify({"status": "success",
+                    "balance": round(float(user.balance or 0), 2),
+                    "transactions": out})
 
 
 @app.route('/api/merchant/stats')
 def merchant_stats():
     user = merchant_only()
     if not user:
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+        return jsonify({"status": "error", "message": "Merchants only"}), 403
 
     txns = Transaction.query.filter_by(receiver_upi=user.upi_id).all()
-    today = (datetime.utcnow() + IST).date()
-
-    def day_of(t):
-        return (t.timestamp + IST).date()
-
-    today_total = sum(t.amount for t in txns if day_of(t) == today)
-    week_total = sum(t.amount for t in txns if 0 <= (today - day_of(t)).days < 7)
-    month_total = sum(t.amount for t in txns
-                      if day_of(t).year == today.year and day_of(t).month == today.month)
-    total = sum(t.amount for t in txns)
-    count = len(txns)
-    chunks = sum(len(json.loads(t.split_data)) for t in txns if t.split_data)
-
-    daily = []
-    for i in range(6, -1, -1):
-        day = today - timedelta(days=i)
-        daily.append({
-            "label": day.strftime("%a"),
-            "amount": sum(t.amount for t in txns if day_of(t) == day)
-        })
-
-    return jsonify({
+    data = totals(txns)
+    data.update({
         "status": "success",
-        "balance": user.balance,
-        "today": today_total,
-        "week": week_total,
-        "month": month_total,
-        "total": total,
-        "count": count,
-        "average": round(total / count, 2) if count else 0,
-        "chunks": chunks,
-        "daily": daily,
-        "bank_account": user.bank_account,
-        "ifsc": user.ifsc_code
+        "balance": round(float(user.balance or 0), 2),
+        "bank_account": user.bank_account or '',
+        "ifsc_code": user.ifsc_code or '',
     })
+    return jsonify(data)
+
+
+@app.route('/api/merchant/saved')
+def merchant_saved():
+    user = current_user()
+    if not user or user.role != 'merchant':
+        return jsonify({"status": "error", "message": "Merchants only"}), 403
+
+    txns = Transaction.query.filter_by(receiver_upi=user.upi_id).all()
+    saved = sum(float(t.amount or 0) * 0.003 for t in txns if float(t.amount or 0) > SPLIT_LIMIT)
+    return jsonify({"status": "success", "saved": round(saved, 2)})
 
 
 @app.route('/api/merchant/export')
 def merchant_export():
     user = merchant_only()
     if not user:
-        return redirect('/login')
+        return jsonify({"status": "error", "message": "Merchants only"}), 403
 
-    txns = Transaction.query.filter_by(receiver_upi=user.upi_id)\
-        .order_by(Transaction.timestamp.desc()).all()
-
-    out = io.StringIO()
-    w = csv.writer(out)
-    w.writerow(["Txn ID", "From", "Amount", "Chunks", "UTRs", "Date (IST)"])
-    for t in txns:
-        splits = json.loads(t.split_data) if t.split_data else []
-        utrs = json.loads(t.split_utrs) if t.split_utrs else []
-        w.writerow([
-            t.txn_id, t.sender_upi, t.amount,
-            " + ".join(str(int(s)) if float(s).is_integer() else str(s) for s in splits),
-            " | ".join(utrs),
-            (t.timestamp + IST).strftime("%d-%m-%Y %I:%M %p")
-        ])
-
-    return Response(
-        out.getvalue(),
-        mimetype='text/csv',
-        headers={"Content-Disposition": "attachment; filename=splitpay_received.csv"}
-    )
+    txns = (Transaction.query.filter_by(receiver_upi=user.upi_id)
+            .order_by(Transaction.id.desc()).all())
+    rows = [[to_ist(t.timestamp).strftime('%Y-%m-%d %H:%M:%S'), t.txn_id, t.sender_upi,
+             t.amount, len(load_list(t.split_data)), ' | '.join(load_list(t.split_utrs))]
+            for t in txns]
+    return csv_response(rows, ['Date (IST)', 'Txn ID', 'From', 'Amount', 'Chunks', 'UTRs'],
+                        'merchant_payments.csv')
 
 
 @app.route('/api/merchant/settle', methods=['POST'])
 def merchant_settle():
     user = merchant_only()
     if not user:
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+        return jsonify({"status": "error", "message": "Merchants only"}), 403
 
-    data = request.json or {}
-    pin = data.get('pin')
-    account = (data.get('account_no') or '').strip()
-    ifsc = (data.get('ifsc') or '').strip().upper()
-    try:
-        amount = float(data.get('amount', 0))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Invalid amount"}), 400
+    data = request.get_json(silent=True) or {}
+    account_no = str(data.get('account_no', '')).strip()
+    ifsc = str(data.get('ifsc', '')).strip().upper()
+    amount = parse_amount(data.get('amount'))
+    pin = str(data.get('pin', '')).strip()
 
-    if user.upi_pin != pin:
-        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 400
-    if amount <= 0:
-        return jsonify({"status": "error", "message": "Invalid amount"}), 400
-    if amount > user.balance:
+    if pin != (user.upi_pin or ''):
+        return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
+    if not account_no or not ifsc:
+        return jsonify({"status": "error", "message": "Account number and IFSC required"}), 400
+    if amount is None:
+        return jsonify({"status": "error", "message": "Enter a valid amount"}), 400
+    if float(user.balance or 0) < amount:
         return jsonify({"status": "error", "message": "Insufficient balance"}), 400
 
-    # First settlement: save the bank details on the merchant account
-    if not user.bank_account:
-        if not account or not ifsc:
-            return jsonify({"status": "error", "message": "Enter bank account and IFSC"}), 400
-        if User.query.filter(User.bank_account == account, User.id != user.id).first():
-            return jsonify({"status": "error", "message": "Bank account already linked to another user"}), 400
-        user.bank_account = account
-        user.ifsc_code = ifsc
-
-    utr = str(random.randint(10**11, 10**12 - 1))
-    user.balance -= amount
-
-    txn = Transaction(
-        txn_id=str(uuid.uuid4())[:8],
-        sender_upi=user.upi_id,
-        receiver_upi=f"bank{user.bank_account[-4:]}@settlement",
-        amount=amount,
-        split_data=json.dumps([amount]),
-        split_utrs=json.dumps([utr])
-    )
-    db.session.add(txn)
+    user.balance = round(float(user.balance) - amount, 2)
+    user.bank_account = account_no
+    user.ifsc_code = ifsc
+    record_txn(user.upi_id, f"BANK-{account_no}", amount)
     db.session.commit()
 
-    return jsonify({"status": "success", "utr": utr, "balance": user.balance})
+    return jsonify({"status": "success", "message": f"₹{amount:,.2f} settled to account {account_no}"})
 
-# ---------- Customer history ----------
+
+# ---------- Customer APIs ----------
 @app.route('/api/user/history')
 def user_history():
     user = current_user()
     if not user:
         return jsonify({"status": "error", "message": "Not logged in"}), 401
 
-    txns = Transaction.query.filter(
-        (Transaction.sender_upi == user.upi_id) | (Transaction.receiver_upi == user.upi_id)
-    ).order_by(Transaction.id.desc()).all()
+    txns = (Transaction.query
+            .filter(or_(Transaction.sender_upi == user.upi_id,
+                        Transaction.receiver_upi == user.upi_id))
+            .order_by(Transaction.id.desc()).limit(100).all())
 
     out = []
     for t in txns:
         sent = t.sender_upi == user.upi_id
-        try:
-            splits = json.loads(t.split_data or '[]')
-        except Exception:
-            splits = []
-        try:
-            utrs = json.loads(t.split_utrs or '[]')
-        except Exception:
-            utrs = []
         out.append({
             "txn_id": t.txn_id,
             "direction": "sent" if sent else "received",
             "counterparty": t.receiver_upi if sent else t.sender_upi,
             "amount": t.amount,
-            "splits": splits,
-            "utrs": utrs,
-            "timestamp": (t.timestamp + IST).strftime('%d %b %Y, %I:%M %p')
+            "splits": load_list(t.split_data),
+            "utrs": load_list(t.split_utrs),
+            "timestamp": to_ist(t.timestamp).strftime('%d %b %Y, %I:%M %p'),
         })
-
     return jsonify({"status": "success", "transactions": out})
+
+
+@app.route('/api/user/stats')
+def user_stats():
+    user = current_user()
+    if not user:
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
+
+    txns = Transaction.query.filter_by(sender_upi=user.upi_id).all()
+    data = totals(txns)
+    data.pop('daily', None)
+    data['saved'] = round(sum(float(t.amount or 0) * 0.003
+                              for t in txns if float(t.amount or 0) > SPLIT_LIMIT), 2)
+    data['status'] = 'success'
+    return jsonify(data)
+
+
+@app.route('/api/user/export')
+def user_export():
+    user = current_user()
+    if not user:
+        return jsonify({"status": "error", "message": "Not logged in"}), 401
+
+    txns = (Transaction.query
+            .filter(or_(Transaction.sender_upi == user.upi_id,
+                        Transaction.receiver_upi == user.upi_id))
+            .order_by(Transaction.id.desc()).all())
+    rows = []
+    for t in txns:
+        sent = t.sender_upi == user.upi_id
+        rows.append([to_ist(t.timestamp).strftime('%Y-%m-%d %H:%M:%S'), t.txn_id,
+                     'Sent' if sent else 'Received',
+                     t.receiver_upi if sent else t.sender_upi,
+                     t.amount, len(load_list(t.split_data)),
+                     ' | '.join(load_list(t.split_utrs))])
+    return csv_response(rows, ['Date (IST)', 'Txn ID', 'Type', 'Counterparty',
+                               'Amount', 'Chunks', 'UTRs'], 'my_transactions.csv')
+
+
+# ---------- Run ----------
+with app.app_context():
+    init_db()
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5001, debug=True, ssl_context='adhoc')

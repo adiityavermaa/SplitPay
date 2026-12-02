@@ -15,4 +15,12 @@ __pycache__/
 Thumbs.db
 
 # IDE
-.vscode/
+.vscode/.env
+
+.env
+.venv/
+__pycache__/
+
+.env
+.venv/
+__pycache__/
