@@ -93,6 +93,14 @@
         <p id="se-msg" class="text-sm mt-2"></p>
     </div>
 
+    <!-- Settlement history -->
+    <div class="card bg-white rounded-2xl shadow p-5">
+        <p class="font-semibold mb-3">Settlement History</p>
+        <div id="settlements" class="space-y-3">
+            <p class="text-sm text-gray-400">No settlements yet</p>
+        </div>
+    </div>
+
     <!-- Payments -->
     <div class="card bg-white rounded-2xl shadow p-5">
         <p class="font-semibold mb-3">Payments Received</p>
@@ -233,6 +241,36 @@
         } catch (e) { console.error('stats error', e); }
     }
 
+    // ---------- Settlement history ----------
+    async function loadSettlements() {
+        try {
+            const res = await fetch('/api/merchant/settlements');
+            const d = await res.json();
+            const list = d.settlements || [];
+            const box = document.getElementById('settlements');
+            if (!list.length) {
+                box.innerHTML = '<p class="text-sm text-gray-400">No settlements yet</p>';
+                return;
+            }
+            box.innerHTML = list.map(s => {
+                const acc = String(s.account || '');
+                const masked = acc.length > 4 ? 'XXXX' + acc.slice(-4) : acc;
+                return `
+                <div class="border rounded-xl p-3 flex justify-between items-center">
+                    <div>
+                        <p class="text-sm font-semibold">To bank A/c ${esc(masked)}</p>
+                        <p class="text-xs text-gray-400">${esc(s.timestamp)} · ${esc(s.txn_id)}</p>
+                        ${s.utrs && s.utrs[0] ? `<p class="text-xs text-gray-400">UTR ${esc(s.utrs[0])}</p>` : ''}
+                    </div>
+                    <div class="text-right">
+                        <p class="font-bold text-red-600">-${fmt(s.amount)}</p>
+                        <span class="text-[10px] bg-green-100 text-green-700 px-2 py-0.5 rounded-full">Settled</span>
+                    </div>
+                </div>`;
+            }).join('');
+        } catch (e) { console.error('settlements error', e); }
+    }
+
     // ---------- Settle ----------
     async function settle() {
         const msg = document.getElementById('se-msg');
@@ -258,7 +296,7 @@
                 msg.textContent = d.message || 'Settled successfully';
                 document.getElementById('se-amt').value = '';
                 document.getElementById('se-pin').value = '';
-                loadStats(); loadPayments();
+                loadStats(); loadPayments(); loadSettlements();
             } else {
                 msg.className = 'text-sm mt-2 text-red-600';
                 msg.textContent = d.message || 'Settlement failed';
@@ -273,10 +311,12 @@
     // ---------- Start ----------
     loadStats();
     loadPayments();
+    loadSettlements();
     renderQR();
     animate();
     setInterval(loadPayments, 4000);
     setInterval(loadStats, 10000);
+    setInterval(loadSettlements, 10000);
 </script>
 </body>
 </html>

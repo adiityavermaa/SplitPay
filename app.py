@@ -34,7 +34,7 @@ app.secret_key = 'splitpay_super_secret_key'
 db.init_app(app)
 
 SPLIT_LIMIT = 2000
-MDR_RATE = 0.004   # 0.4%
+MDR_RATE = 0.004   # 0.4% (simulated)
 IST = timedelta(hours=5, minutes=30)
 FIXED_OTP = '123456'
 
@@ -124,6 +124,11 @@ def load_list(text):
         return data if isinstance(data, list) else []
     except (ValueError, TypeError):
         return []
+
+
+def mdr_saved(txns):
+    return round(sum(float(t.amount or 0) * MDR_RATE
+                     for t in txns if float(t.amount or 0) > SPLIT_LIMIT), 2)
 
 
 def totals(txns):
@@ -416,13 +421,12 @@ def merchant_stats():
 
 @app.route('/api/merchant/saved')
 def merchant_saved():
-    user = current_user()
-    if not user or user.role != 'merchant':
+    user = merchant_only()
+    if not user:
         return jsonify({"status": "error", "message": "Merchants only"}), 403
 
     txns = Transaction.query.filter_by(receiver_upi=user.upi_id).all()
-    saved = sum(float(t.amount or 0) * 0.003 for t in txns if float(t.amount or 0) > SPLIT_LIMIT)
-    return jsonify({"status": "success", "saved": round(saved, 2)})
+    return jsonify({"status": "success", "saved": mdr_saved(txns)})
 
 
 @app.route('/api/merchant/export')
@@ -470,6 +474,26 @@ def merchant_settle():
     return jsonify({"status": "success", "message": f"₹{amount:,.2f} settled to account {account_no}"})
 
 
+@app.route('/api/merchant/settlements')
+def merchant_settlements():
+    user = merchant_only()
+    if not user:
+        return jsonify({"status": "error", "message": "Merchants only"}), 403
+
+    txns = (Transaction.query
+            .filter(Transaction.sender_upi == user.upi_id,
+                    Transaction.receiver_upi.like('BANK-%'))
+            .order_by(Transaction.id.desc()).limit(50).all())
+    out = [{
+        "txn_id": t.txn_id,
+        "account": t.receiver_upi.replace('BANK-', '', 1),
+        "amount": t.amount,
+        "utrs": load_list(t.split_utrs),
+        "timestamp": to_ist(t.timestamp).strftime('%d %b %Y, %I:%M %p'),
+    } for t in txns]
+    return jsonify({"status": "success", "settlements": out})
+
+
 # ---------- Customer APIs ----------
 @app.route('/api/user/history')
 def user_history():
@@ -506,8 +530,7 @@ def user_stats():
     txns = Transaction.query.filter_by(sender_upi=user.upi_id).all()
     data = totals(txns)
     data.pop('daily', None)
-    data['saved'] = round(sum(float(t.amount or 0) * 0.003
-                              for t in txns if float(t.amount or 0) > SPLIT_LIMIT), 2)
+    data['saved'] = mdr_saved(txns)
     data['status'] = 'success'
     return jsonify(data)
 
