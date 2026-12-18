@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SplitPay | Wallet</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<style>
+    .key-btn { background:#f3f4f6; border-radius:14px; font-size:1.4rem; font-weight:600; padding:14px 0; transition:.1s; }
+    .key-btn:active { background:#e0e7ff; transform:scale(.95); }
+</style>
+</head>
+<body class="bg-gray-100 min-h-screen text-gray-800">
+
+<div class="max-w-5xl mx-auto p-4 md:p-6 space-y-5 pb-16">
+
+    <!-- Header -->
+    <div class="flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-indigo-700">SplitPay</h1>
+            <p class="text-sm text-gray-500">UPI ID: <span id="upi-id-display" class="font-mono font-semibold">Loading...</span></p>
+        </div>
+        <a href="/logout" class="text-sm bg-white border px-4 py-2 rounded-lg shadow-sm hover:bg-gray-50">Logout</a>
+    </div>
+
+    <!-- Balance + QR -->
+    <div class="grid md:grid-cols-2 gap-5">
+        <div class="bg-gradient-to-br from-indigo-600 to-purple-600 text-white rounded-2xl p-6 shadow">
+            <div class="flex items-center justify-between">
+                <p class="text-sm opacity-80">Wallet Balance</p>
+                <button onclick="toggleBalanceVisibility()" id="balance-toggle-btn"
+                        class="text-xs font-semibold bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-lg">Check Balance</button>
+            </div>
+            <p id="balance-display" class="text-4xl font-bold mt-2">₹ ******</p>
+            <p class="text-xs opacity-80 mt-3">Payments above ₹2,000 are auto-split into chunks of ₹2,000 or less.</p>
+        </div>
+
+        <div class="bg-white rounded-2xl p-6 shadow flex flex-col items-center">
+            <p class="font-semibold mb-3">My QR (Receive Money)</p>
+            <div id="my-qr-code" class="p-2 bg-white min-h-[196px] flex items-center justify-center"></div>
+            <p id="my-upi-id-display" class="text-xs text-gray-500 mt-3 font-mono">Loading...</p>
+        </div>
+    </div>
+
+    <!-- Services -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <button onclick="startScanner()" class="bg-white rounded-xl p-4 shadow text-left hover:bg-gray-50">
+            <p class="font-semibold text-indigo-700">📷 Scan &amp; Pay</p>
+            <p class="text-xs text-gray-500 mt-1">Scan a merchant or friend's QR</p>
+        </button>
+        <button onclick="openManualEntry()" class="bg-white rounded-xl p-4 shadow text-left hover:bg-gray-50">
+            <p class="font-semibold text-indigo-700">➤ Pay via UPI ID</p>
+            <p class="text-xs text-gray-500 mt-1">Send to a friend or merchant</p>
+        </button>
+        <button onclick="openBankModal()" class="bg-white rounded-xl p-4 shadow text-left hover:bg-gray-50">
+            <p class="font-semibold text-indigo-700">🏦 Transfer to Bank</p>
+            <p class="text-xs text-gray-500 mt-1">Account number + IFSC</p>
+        </button>
+    </div>
+
+    <!-- Stats -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Spent Today</p><p id="st-today" class="text-xl font-bold">₹0</p></div>
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Last 7 Days</p><p id="st-week" class="text-xl font-bold">₹0</p></div>
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">This Month</p><p id="st-month" class="text-xl font-bold">₹0</p></div>
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Total Sent</p><p id="st-total" class="text-xl font-bold">₹0</p></div>
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Payments Made</p><p id="st-count" class="text-xl font-bold">0</p></div>
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Average Payment</p><p id="st-avg" class="text-xl font-bold">₹0</p></div>
+        <div class="bg-white rounded-xl p-4 shadow"><p class="text-xs text-gray-500">Split Chunks</p><p id="st-chunks" class="text-xl font-bold">0</p></div>
+    </div>
+
+    <!-- History -->
+    <div class="bg-white rounded-2xl p-6 shadow">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <p class="font-semibold">Transaction History</p>
+            <div class="flex items-center gap-3">
+                <input id="search-bar" oninput="renderHistory()" placeholder="Search..."
+                       class="border rounded-lg px-3 py-1.5 text-sm w-40">
+                <a href="/api/user/export" class="text-sm font-semibold text-indigo-600 hover:underline">⬇ Download CSV</a>
+            </div>
+        </div>
+        <div id="history-list" class="space-y-2 max-h-[28rem] overflow-y-auto">
+            <p class="text-sm text-gray-400">No transactions yet.</p>
+        </div>
+    </div>
+</div>
+
+<!-- ============ Balance PIN modal ============ -->
+<div id="balance-pin-modal" class="hidden fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-6">
+    <div class="bg-white w-full max-w-sm rounded-3xl p-6 text-center shadow-xl">
+        <h2 class="text-xl font-bold mb-1">Check Balance</h2>
+        <p class="text-xs text-gray-500 mb-5">Enter your 4-digit UPI PIN</p>
+        <div class="flex justify-center gap-4 mb-5">
+            <div class="w-4 h-4 rounded-full bg-gray-300" id="b-dot-0"></div>
+            <div class="w-4 h-4 rounded-full bg-gray-300" id="b-dot-1"></div>
+            <div class="w-4 h-4 rounded-full bg-gray-300" id="b-dot-2"></div>
+            <div class="w-4 h-4 rounded-full bg-gray-300" id="b-dot-3"></div>
+        </div>
+        <div class="grid grid-cols-3 gap-3">
+            <button onclick="pressBalancePin('1')" class="key-btn">1</button>
+            <button onclick="pressBalancePin('2')" class="key-btn">2</button>
+            <button onclick="pressBalancePin('3')" class="key-btn">3</button>
+            <button onclick="pressBalancePin('4')" class="key-btn">4</button>
+            <button onclick="pressBalancePin('5')" class="key-btn">5</button>
+            <button onclick="pressBalancePin('6')" class="key-btn">6</button>
+            <button onclick="pressBalancePin('7')" class="key-btn">7</button>
+            <button onclick="pressBalancePin('8')" class="key-btn">8</button>
+            <button onclick="pressBalancePin('9')" class="key-btn">9</button>
+            <div></div>
+            <button onclick="pressBalancePin('0')" class="key-btn">0</button>
+            <button onclick="closeBalancePinModal()" class="key-btn !text-sm text-red-500">Cancel</button>
+        </div>
+    </div>
+</div>
+
+<!-- ============ Transaction details modal ============ -->
+<div id="txn-modal" class="hidden fixed inset-0 z-[200] bg-black/50 flex items-center justify-center p-6">
+    <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-xl relative">
+        <button onclick="closeTxnModal()" class="absolute top-4 right-4 text-gray-400 hover:text-gray-700 text-xl">✕</button>
+        <div class="text-center mb-5 mt-2">
+            <div id="modal-icon" class="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-3 text-2xl">✓</div>
+            <h2 class="text-3xl font-bold">₹<span id="modal-amount">0</span></h2>
+            <p class="text-sm text-gray-500"><span id="modal-label">Paid to</span> <span id="modal-receiver" class="font-bold text-gray-800">Name</span></p>
+            <p class="text-xs text-gray-400 mt-1" id="modal-date">Date</p>
+            <p class="text-xs text-gray-400 mt-1 font-mono">TXN ID: <span id="modal-txnid" class="text-gray-700 font-bold">...</span></p>
+        </div>
+        <div class="bg-gray-50 p-4 rounded-xl border mb-5">
+            <p class="text-xs text-gray-500 mb-3 uppercase tracking-wider font-bold">SplitPay Engine Breakdown</p>
+            <div class="space-y-2" id="modal-split-container"></div>
+            <p id="modal-split-note" class="text-[11px] text-green-600 mt-3"></p>
+        </div>
+        <button onclick="closeTxnModal()" class="w-full bg-indigo-600 text-white font-semibold py-3 rounded-xl hover:bg-indigo-700">Close</button>
+    </div>
+</div>
+
+<!-- ============ Manual UPI modal ============ -->
+<div id="manual-modal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+    <div class="bg-white w-full max-w-sm p-6 rounded-3xl shadow-xl">
+        <h2 class="text-xl font-bold mb-4 text-center">Pay via UPI ID</h2>
+        <input type="text" id="manual-upi" placeholder="user1234@mockupi"
+               class="w-full border rounded-xl py-3 px-4 mb-4 text-center focus:outline-none focus:border-indigo-500">
+        <div class="flex gap-3">
+            <button onclick="closeManualEntry()" class="flex-1 bg-gray-100 font-semibold py-3 rounded-xl">Cancel</button>
+            <button onclick="processManualEntry()" class="flex-1 bg-indigo-600 text-white font-semibold py-3 rounded-xl">Next</button>
+        </div>
+    </div>
+</div>
+
+<!-- ============ Bank modal ============ -->
+<div id="bank-modal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+    <div class="bg-white w-full max-w-sm p-6 rounded-3xl shadow-xl">
+        <h2 class="text-xl font-bold mb-4 text-center">Bank Transfer</h2>
+        <input type="text" id="bank-acc" inputmode="numeric" placeholder="Account Number"
+               class="w-full border rounded-xl py-3 px-4 mb-3 text-center focus:outline-none focus:border-indigo-500">
+        <input type="text" id="bank-ifsc" placeholder="IFSC Code"
+               class="w-full border rounded-xl py-3 px-4 mb-3 text-center uppercase focus:outline-none focus:border-indigo-500">
+        <input type="number" id="bank-amount" placeholder="Amount (₹)"
+               class="w-full border rounded-xl py-3 px-4 mb-3 text-center focus:outline-none focus:border-indigo-500">
+        <div class="flex gap-3 mt-4">
+            <button onclick="closeBankModal()" class="flex-1 bg-gray-100 font-semibold py-3 rounded-xl">Cancel</button>
+            <button onclick="processBankTransfer()" class="flex-1 bg-indigo-600 text-white font-semibold py-3 rounded-xl">Transfer</button>
+        </div>
+    </div>
+</div>
+
+<!-- ============ Scanner ============ -->
+<div id="scanner-container" class="hidden fixed inset-0 z-[9999] bg-black flex flex-col items-center justify-center p-6">
+    <div id="reader" class="w-full max-w-sm rounded-2xl overflow-hidden mb-8"></div>
+    <button type="button" onclick="event.preventDefault(); forceStopScanner();"
+            class="w-full max-w-sm bg-red-600 text-white font-bold py-4 rounded-xl">Cancel Scan</button>
+</div>
+
+<!-- ============ Payment sheet ============ -->
+<div id="payment-sheet" class="hidden fixed inset-0 z-[60] bg-black/50 flex items-end md:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-3xl md:rounded-3xl p-6 pb-8 shadow-xl">
+        <div class="flex justify-between items-center mb-5">
+            <button onclick="closePaymentSheet()" class="text-gray-500 bg-gray-100 w-9 h-9 rounded-full">←</button>
+            <div class="text-center">
+                <p class="text-xs text-gray-500">Paying to</p>
+                <p class="font-bold" id="payee-name">...</p>
+            </div>
+            <div class="w-9"></div>
+        </div>
+
+        <div id="step-amount">
+            <div class="text-center mb-6">
+                <span class="text-4xl text-gray-400">₹</span>
+                <span id="display-amount" class="text-5xl font-extrabold">0</span>
+            </div>
+            <div class="grid grid-cols-3 gap-3 mb-5">
+                <button onclick="pressKey('1')" class="key-btn">1</button>
+                <button onclick="pressKey('2')" class="key-btn">2</button>
+                <button onclick="pressKey('3')" class="key-btn">3</button>
+                <button onclick="pressKey('4')" class="key-btn">4</button>
+                <button onclick="pressKey('5')" class="key-btn">5</button>
+                <button onclick="pressKey('6')" class="key-btn">6</button>
+                <button onclick="pressKey('7')" class="key-btn">7</button>
+                <button onclick="pressKey('8')" class="key-btn">8</button>
+                <button onclick="pressKey('9')" class="key-btn">9</button>
+                <button onclick="pressKey('.')" class="key-btn">.</button>
+                <button onclick="pressKey('0')" class="key-btn">0</button>
+                <button onclick="deleteKey()" class="key-btn text-red-500">⌫</button>
+            </div>
+            <button onclick="goToPin()" class="w-full bg-indigo-600 text-white font-bold py-4 rounded-xl text-lg">Proceed to Pay</button>
+        </div>
+
+        <div id="step-pin" class="hidden">
+            <div class="text-center mb-6">
+                <p class="text-sm text-gray-500 mb-4">Enter 4-digit UPI PIN</p>
+                <div class="flex justify-center gap-4">
+                    <div class="w-4 h-4 rounded-full bg-gray-300" id="dot-0"></div>
+                    <div class="w-4 h-4 rounded-full bg-gray-300" id="dot-1"></div>
+                    <div class="w-4 h-4 rounded-full bg-gray-300" id="dot-2"></div>
+                    <div class="w-4 h-4 rounded-full bg-gray-300" id="dot-3"></div>
+                </div>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <button onclick="pressPin('1')" class="key-btn">1</button>
+                <button onclick="pressPin('2')" class="key-btn">2</button>
+                <button onclick="pressPin('3')" class="key-btn">3</button>
+                <button onclick="pressPin('4')" class="key-btn">4</button>
+                <button onclick="pressPin('5')" class="key-btn">5</button>
+                <button onclick="pressPin('6')" class="key-btn">6</button>
+                <button onclick="pressPin('7')" class="key-btn">7</button>
+                <button onclick="pressPin('8')" class="key-btn">8</button>
+                <button onclick="pressPin('9')" class="key-btn">9</button>
+                <div></div>
+                <button onclick="pressPin('0')" class="key-btn">0</button>
+                <button onclick="deletePin()" class="key-btn text-red-500">⌫</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ============ Result modal ============ -->
+<div id="result-modal" class="hidden fixed inset-0 z-[300] bg-black/60 flex items-center justify-center p-6">
+    <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-xl text-center" id="result-body"></div>
+</div>
+
+<script>
+// ---------- Helpers ----------
+function fmt(n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
+function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function setText(id, v) { const el = document.getElementById(id); if (el) el.textContent = v; }
+function setDots(prefix, len) {
+    for (let i = 0; i < 4; i++) {
+        const d = document.getElementById(`${prefix}-${i}`);
+        if (!d) continue;
+        d.classList.toggle('bg-indigo-600', i < len);
+        d.classList.toggle('bg-gray-300', i >= len);
+    }
+}
+
+// ---------- 1. Load identity + QR ----------
+let myUpiId = "";
+let realBalance = 0;
+
+function renderQR() {
+    const box = document.getElementById('my-qr-code');
+    box.innerHTML = '';
+    const text = `upi://pay?pa=${myUpiId}&pn=User`;
+    try {
+        if (typeof QRCode === 'undefined') throw new Error('QRCode lib missing');
+        new QRCode(box, { text: text, width: 180, height: 180 });
+    } catch (e) {
+        console.error('QR fallback', e);
+        box.innerHTML = '<img alt="QR" width="180" height="180" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data='
+            + encodeURIComponent(text) + '">';
+    }
+}
+
+fetch('/api/get-balance')
+    .then(r => r.json())
+    .then(data => {
+        myUpiId = data.upi_id || '';
+        setText('upi-id-display', myUpiId);
+        setText('my-upi-id-display', myUpiId);
+        renderQR();
+    })
+    .catch(e => console.error('identity error', e));
+
+// ---------- 2. Balance (PIN checked on server) ----------
+let balancePinStr = "";
+let isBalanceVisible = false;
+
+function toggleBalanceVisibility() {
+    if (!isBalanceVisible) {
+        balancePinStr = "";
+        setDots('b-dot', 0);
+        document.getElementById('balance-pin-modal').classList.remove('hidden');
+    } else {
+        hideBalance();
+    }
+}
+function hideBalance() {
+    isBalanceVisible = false;
+    setText('balance-display', '₹ ******');
+    setText('balance-toggle-btn', 'Check Balance');
+}
+function showBalance() {
+    isBalanceVisible = true;
+    setText('balance-display', '₹' + Number(realBalance).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    setText('balance-toggle-btn', 'Hide');
+}
+function closeBalancePinModal() { document.getElementById('balance-pin-modal').classList.add('hidden'); }
+
+function pressBalancePin(num) {
+    if (balancePinStr.length >= 4) return;
+    balancePinStr += num;
+    setDots('b-dot', balancePinStr.length);
+
+    if (balancePinStr.length === 4) {
+        setTimeout(() => {
+            fetch('/api/check-balance', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin: balancePinStr })
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.status === 'success') {
+                    realBalance = data.balance;
+                    closeBalancePinModal();
+                    showBalance();
+                } else {
+                    alert(data.message || 'Incorrect UPI PIN');
+                    balancePinStr = "";
+                    setDots('b-dot', 0);
+                }
+            })
+            .catch(() => {
+                alert("An error occurred.");
+                balancePinStr = "";
+                setDots('b-dot', 0);
+            });
+        }, 300);
+    }
+}
+
+// ---------- 3. Stats + chart ----------
+async function loadStats() {
+    try {
+        const res = await fetch('/api/user/stats');
+        const d = await res.json();
+        if (d.status !== 'success') return;
+
+        setText('st-today', fmt(d.today));
+        setText('st-week', fmt(d.week));
+        setText('st-month', fmt(d.month));
+        setText('st-total', fmt(d.total));
+        setText('st-count', d.count || 0);
+        setText('st-avg', fmt(d.average));
+        setText('st-chunks', d.chunks || 0);
+    } catch (e) { console.error('stats error', e); }
+}
+
+// ---------- 4. History ----------
+let allTxns = [];
+
+async function loadHistory() {
+    try {
+        const res = await fetch('/api/user/history');
+        const d = await res.json();
+        if (d.status !== 'success') return;
+        allTxns = d.transactions || [];
+        renderHistory();
+    } catch (e) { console.error('history error', e); }
+}
+
+function renderHistory() {
+    const q = (document.getElementById('search-bar').value || '').toLowerCase();
+    const box = document.getElementById('history-list');
+    const list = allTxns.filter(t =>
+        t.counterparty.toLowerCase().includes(q) || String(t.txn_id).toLowerCase().includes(q));
+
+    if (!list.length) {
+        box.innerHTML = '<p class="text-sm text-gray-400">No transactions found.</p>';
+        return;
+    }
+
+    box.innerHTML = list.map(t => {
+        const sent = t.direction === 'sent';
+        const name = t.counterparty.split('@')[0];
+        const chunks = (t.splits || []).length;
+        return `
+        <div class="flex items-center justify-between border rounded-xl p-3 cursor-pointer hover:bg-gray-50"
+             onclick="openTxnDetails('${esc(t.txn_id)}')">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold
+                            ${sent ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}">${sent ? 'To' : 'From'}</div>
+                <div>
+                    <p class="text-sm font-semibold">${esc(name)}</p>
+                    <p class="text-xs text-gray-400">${esc(t.timestamp)}${chunks > 1 ? ' · ' + chunks + ' chunks' : ''}</p>
+                </div>
+            </div>
+            <p class="font-bold ${sent ? 'text-red-500' : 'text-green-600'}">${sent ? '-' : '+'}${fmt(t.amount)}</p>
+        </div>`;
+    }).join('');
+}
+
+function openTxnDetails(txnId) {
+    const t = allTxns.find(x => String(x.txn_id) === String(txnId));
+    if (!t) return;
+    const sent = t.direction === 'sent';
+
+    setText('modal-amount', Number(t.amount).toLocaleString('en-IN', { maximumFractionDigits: 2 }));
+    setText('modal-label', sent ? 'Paid to' : 'Received from');
+    setText('modal-receiver', t.counterparty.split('@')[0]);
+    setText('modal-date', t.timestamp);
+    setText('modal-txnid', t.txn_id);
+
+    const icon = document.getElementById('modal-icon');
+    icon.className = 'w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-3 text-2xl '
+        + (sent ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600');
+    icon.textContent = sent ? '↗' : '↙';
+
+    const splits = Array.isArray(t.splits) && t.splits.length ? t.splits : [t.amount];
+    const utrs = Array.isArray(t.utrs) ? t.utrs : [];
+
+    document.getElementById('modal-split-container').innerHTML = splits.map((amt, i) => `
+        <div class="flex justify-between items-center bg-white p-3 rounded-xl border">
+            <div>
+                <p class="text-sm font-bold">${fmt(amt)}</p>
+                <p class="text-[10px] text-gray-400 font-mono break-all">UTR: ${esc(utrs[i] || '—')}</p>
+            </div>
+            <span class="text-green-500">✓</span>
+        </div>`).join('');
+
+    setText('modal-split-note', splits.length > 1
+        ? `Auto-split into ${splits.length} chunks of ₹2,000 or less`
+        : 'Single transaction (no split needed)');
+
+    document.getElementById('txn-modal').classList.remove('hidden');
+}
+function closeTxnModal() { document.getElementById('txn-modal').classList.add('hidden'); }
+
+// ---------- 5. Manual + bank entry ----------
+let currentPayee = "";
+let amountStr = "";
+let pinStr = "";
+let tempBankData = null;
+
+function openManualEntry() { document.getElementById('manual-modal').classList.remove('hidden'); }
+function closeManualEntry() { document.getElementById('manual-modal').classList.add('hidden'); }
+function processManualEntry() {
+    const upi = document.getElementById('manual-upi').value.trim();
+    if (!upi.includes('@')) return alert("Invalid UPI ID");
+    closeManualEntry();
+    openPaymentSheet(upi);
+}
+
+function openBankModal() { document.getElementById('bank-modal').classList.remove('hidden'); }
+function closeBankModal() { document.getElementById('bank-modal').classList.add('hidden'); }
+function processBankTransfer() {
+    const acc = document.getElementById('bank-acc').value.trim();
+    const ifsc = document.getElementById('bank-ifsc').value.trim().toUpperCase();
+    const amt = document.getElementById('bank-amount').value;
+    if (!acc || !ifsc || !amt || parseFloat(amt) <= 0) return alert("Please fill all fields");
+    closeBankModal();
+
+    currentPayee = "BANK_ACCOUNT";
+    amountStr = String(amt);
+    tempBankData = { acc, ifsc };
+    pinStr = "";
+    setDots('dot', 0);
+    setText('payee-name', "Bank A/C ****" + acc.slice(-4));
+    document.getElementById('payment-sheet').classList.remove('hidden');
+    document.getElementById('step-amount').classList.add('hidden');
+    document.getElementById('step-pin').classList.remove('hidden');
+}
+
+// ---------- 6. Scanner ----------
+let html5QrCode = null;
+let scannerRunning = false;
+
+function startScanner() {
+    if (typeof Html5Qrcode === 'undefined') return alert("Scanner library failed to load. Check your internet.");
+    document.getElementById('scanner-container').classList.remove('hidden');
+    html5QrCode = new Html5Qrcode("reader");
+    html5QrCode.start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 250, height: 250 } },
+        (decodedText) => {
+            forceStopScanner();
+            let payee = "";
+            if (decodedText.includes("pa=")) payee = decodeURIComponent(decodedText.split("pa=")[1].split("&")[0]);
+            else if (decodedText.includes("@")) payee = decodedText.trim();
+            if (!payee) return alert("Not a valid UPI QR");
+            openPaymentSheet(payee);
+        }
+    ).then(() => { scannerRunning = true; })
+     .catch(err => { alert("Camera Error: " + err); forceStopScanner(); });
+}
+function forceStopScanner() {
+    document.getElementById('scanner-container').classList.add('hidden');
+    if (html5QrCode && scannerRunning) {
+        scannerRunning = false;
+        html5QrCode.stop().then(() => html5QrCode.clear()).catch(e => console.log(e));
+    }
+}
+
+// ---------- 7. Payment sheet + keypads ----------
+function openPaymentSheet(upi) {
+    currentPayee = upi;
+    tempBankData = null;
+    amountStr = ""; pinStr = "";
+    setText('payee-name', upi);
+    setText('display-amount', '0');
+    setDots('dot', 0);
+    document.getElementById('payment-sheet').classList.remove('hidden');
+    document.getElementById('step-amount').classList.remove('hidden');
+    document.getElementById('step-pin').classList.add('hidden');
+}
+function closePaymentSheet() { document.getElementById('payment-sheet').classList.add('hidden'); }
+
+function pressKey(key) {
+    if (key === '.' && amountStr.includes('.')) return;
+    amountStr += key;
+    setText('display-amount', amountStr || '0');
+}
+function deleteKey() {
+    amountStr = amountStr.slice(0, -1);
+    setText('display-amount', amountStr || '0');
+}
+function goToPin() {
+    if (!amountStr || parseFloat(amountStr) <= 0) return alert("Please enter a valid amount");
+    document.getElementById('step-amount').classList.add('hidden');
+    document.getElementById('step-pin').classList.remove('hidden');
+}
+function pressPin(num) {
+    if (pinStr.length >= 4) return;
+    pinStr += num;
+    setDots('dot', pinStr.length);
+    if (pinStr.length === 4) setTimeout(executePayment, 300);
+}
+function deletePin() {
+    pinStr = pinStr.slice(0, -1);
+    setDots('dot', pinStr.length);
+}
+
+// ---------- 8. Execute payment ----------
+function showResult(html) {
+    document.getElementById('result-body').innerHTML = html;
+    document.getElementById('result-modal').classList.remove('hidden');
+}
+
+function executePayment() {
+    closePaymentSheet();
+    showResult('<h2 class="text-xl font-bold text-indigo-600 animate-pulse py-8">Processing...</h2>');
+
+    const isBank = currentPayee === "BANK_ACCOUNT";
+    const endpoint = isBank ? '/api/bank_transfer' : '/api/pay';
+    const payload = isBank
+        ? { account_no: tempBankData.acc, ifsc: tempBankData.ifsc, amount: amountStr, pin: pinStr }
+        : { receiver: currentPayee, amount: amountStr, pin: pinStr };
+
+    fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.status === 'success') {
+            const splits = data.splits || data.split || [];
+            const utrs = data.utrs || [];
+            const chips = splits.map((amt, i) => `
+                <div class="flex justify-between items-center bg-white p-3 rounded-xl border mb-2 text-left">
+                    <div>
+                        <p class="text-sm font-bold">${fmt(amt)}</p>
+                        <p class="text-[10px] text-gray-400 font-mono break-all">UTR: ${esc(utrs[i] || '—')}</p>
+                    </div>
+                    <span class="text-green-500">✓</span>
+                </div>`).join('');
+
+            showResult(`
+                <div class="w-20 h-20 bg-green-500 rounded-full flex items-center justify-center mx-auto mb-4 text-white text-4xl">✓</div>
+                <h2 class="text-3xl font-bold mb-1">${fmt(amountStr)} Sent</h2>
+                <p class="text-gray-500 text-sm mb-1">To: ${esc(isBank ? 'Bank Account ****' + tempBankData.acc.slice(-4) : currentPayee)}</p>
+                <p class="text-xs text-gray-400 font-mono mb-5">TXN ID: ${esc(data.txn_id || '')}</p>
+                ${splits.length > 1 ? `
+                <div class="bg-gray-50 p-4 rounded-2xl border mb-5">
+                    <p class="text-xs text-gray-500 mb-3 uppercase tracking-wider font-bold text-left">Auto-Split Applied (${splits.length} chunks)</p>
+                    ${chips}
+                </div>` : ''}
+                <button onclick="window.location.reload()" class="w-full bg-indigo-600 text-white font-bold py-3 rounded-xl">Back to Home</button>
+            `);
+        } else {
+            showResult(`
+                <div class="w-20 h-20 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-4 text-4xl">✕</div>
+                <h2 class="text-xl font-bold mb-2">Payment Failed</h2>
+                <p class="text-gray-500 text-sm mb-5">${esc(data.message || data.error || 'Something went wrong')}</p>
+                <button onclick="window.location.reload()" class="w-full bg-gray-100 font-bold py-3 rounded-xl">Close</button>
+            `);
+        }
+    })
+    .catch(() => {
+        showResult(`
+            <h2 class="text-xl font-bold mb-2">Network error</h2>
+            <p class="text-gray-500 text-sm mb-5">Could not reach the server.</p>
+            <button onclick="window.location.reload()" class="w-full bg-gray-100 font-bold py-3 rounded-xl">Close</button>
+        `);
+    });
+}
+
+// ---------- 9. Keyboard support ----------
+document.addEventListener('keydown', function (event) {
+    if (event.target.tagName === 'INPUT') return;
+    const key = event.key;
+
+    const balanceModal = document.getElementById('balance-pin-modal');
+    if (!balanceModal.classList.contains('hidden')) {
+        if (key === 'Backspace') {
+            event.preventDefault();
+            balancePinStr = balancePinStr.slice(0, -1);
+            setDots('b-dot', balancePinStr.length);
+        } else if (/^[0-9]$/.test(key)) {
+            pressBalancePin(key);
+        }
+        return;
+    }
+
+    const sheet = document.getElementById('payment-sheet');
+    if (!sheet.classList.contains('hidden')) {
+        const isAmountScreen = !document.getElementById('step-amount').classList.contains('hidden');
+        if (key === 'Backspace') {
+            event.preventDefault();
+            isAmountScreen ? deleteKey() : deletePin();
+            return;
+        }
+        if (/^[0-9.]$/.test(key)) {
+            if (isAmountScreen) pressKey(key);
+            else if (key !== '.') pressPin(key);
+        }
+    }
+});
+
+// ---------- Start ----------
+loadStats();
+loadHistory();
+setInterval(loadHistory, 10000);
+setInterval(loadStats, 15000);
+</script>
+</body>
+</html>
