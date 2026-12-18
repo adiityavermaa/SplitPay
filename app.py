@@ -11,7 +11,7 @@ from urllib.parse import unquote
 from dotenv import load_dotenv
 from flask import (Flask, render_template, request, jsonify,
                    session, redirect, Response)
-from sqlalchemy import inspect, or_
+from sqlalchemy import inspect, or_, update
 
 from models import db, User, Transaction
 
@@ -34,7 +34,8 @@ app.secret_key = 'splitpay_super_secret_key'
 db.init_app(app)
 
 SPLIT_LIMIT = 2000
-MDR_RATE = 0.004   # 0.4% (simulated)
+MDR_RATE = 0.004   # 0.4% (hypothetical)
+MDR_CAP = 300
 IST = timedelta(hours=5, minutes=30)
 FIXED_OTP = '123456'
 
@@ -44,18 +45,14 @@ def init_db():
     db.create_all()
     inspector = inspect(db.engine)
 
-    # If a table is missing columns, drop and recreate everything
-    needs_reset = False
+    # Never drop data: stop and report if an existing table is outdated
+    inspector = inspect(db.engine)
     for model in (User, Transaction):
         table = model.__table__
-        if inspector.has_table(table.name):
-            existing = {c['name'] for c in inspector.get_columns(table.name)}
-            wanted = {c.name for c in table.columns}
-            if not wanted.issubset(existing):
-                needs_reset = True
-    if needs_reset:
-        db.drop_all()
-        db.create_all()
+        existing = {c['name'] for c in inspector.get_columns(table.name)}
+        missing = {c.name for c in table.columns} - existing
+        if missing:
+            raise RuntimeError(f"Table '{table.name}' lacks columns {sorted(missing)}; migrate it first")
 
     if not User.query.filter_by(upi_id='cafe.mocha@mockupi').first():
         db.session.add(User(phone='9999999999', upi_id='cafe.mocha@mockupi',
@@ -127,7 +124,7 @@ def load_list(text):
 
 
 def mdr_saved(txns):
-    return round(sum(float(t.amount or 0) * MDR_RATE
+    return round(sum(min(float(t.amount or 0) * MDR_RATE, MDR_CAP)
                      for t in txns if float(t.amount or 0) > SPLIT_LIMIT), 2)
 
 
@@ -167,6 +164,23 @@ def totals(txns):
         "daily": [{"label": d.strftime('%d/%m'), "amount": round(v, 2)}
                   for d, v in sorted(daily.items())],
     }
+
+
+def debit(user, amount):
+    """Atomically subtract amount; False if the balance is too low."""
+    result = db.session.execute(
+        update(User)
+        .where(User.id == user.id, User.balance >= amount)
+        .values(balance=User.balance - amount)
+        .execution_options(synchronize_session=False))
+    return result.rowcount == 1
+
+
+def credit(user, amount):
+    db.session.execute(
+        update(User).where(User.id == user.id)
+        .values(balance=User.balance + amount)
+        .execution_options(synchronize_session=False))
 
 
 def record_txn(sender, receiver, amount):
@@ -265,6 +279,8 @@ def verify_otp():
         upi_id = f"user{phone[-4:]}@mockupi"
         if User.query.filter_by(upi_id=upi_id).first():
             upi_id = f"user{phone[-6:]}@mockupi"
+        if User.query.filter_by(upi_id=upi_id).first():
+            upi_id = f"user{phone}@mockupi"
         user = User(phone=phone, upi_id=upi_id, role='customer')
         db.session.add(user)
         db.session.commit()
@@ -313,7 +329,7 @@ def check_balance():
         return jsonify({"status": "error", "message": "Not logged in"}), 401
     data = request.get_json(silent=True) or {}
     pin = str(data.get('pin', '')).strip()
-    if pin != (user.upi_pin or ''):
+    if not user.upi_pin or pin != user.upi_pin:
         return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
     return jsonify({"status": "success", "balance": round(float(user.balance or 0), 2)})
 
@@ -329,7 +345,7 @@ def pay():
     amount = parse_amount(data.get('amount'))
     pin = str(data.get('pin', '')).strip()
 
-    if pin != (user.upi_pin or ''):
+    if not user.upi_pin or pin != user.upi_pin:
         return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
     if amount is None:
         return jsonify({"status": "error", "message": "Enter a valid amount"}), 400
@@ -339,11 +355,11 @@ def pay():
         return jsonify({"status": "error", "message": f"Receiver not found: '{receiver_id}'"}), 404
     if receiver.id == user.id:
         return jsonify({"status": "error", "message": "You cannot pay yourself"}), 400
-    if float(user.balance or 0) < amount:
+    if not debit(user, amount):
+        db.session.rollback()
         return jsonify({"status": "error", "message": "Insufficient balance"}), 400
 
-    user.balance = round(float(user.balance) - amount, 2)
-    receiver.balance = round(float(receiver.balance or 0) + amount, 2)
+    credit(receiver, amount)
     txn, chunks, utrs = record_txn(user.upi_id, receiver.upi_id, amount)
     db.session.commit()
 
@@ -363,16 +379,16 @@ def bank_transfer():
     amount = parse_amount(data.get('amount'))
     pin = str(data.get('pin', '')).strip()
 
-    if pin != (user.upi_pin or ''):
+    if not user.upi_pin or pin != user.upi_pin:
         return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
     if not account_no or not ifsc:
         return jsonify({"status": "error", "message": "Account number and IFSC required"}), 400
     if amount is None:
         return jsonify({"status": "error", "message": "Enter a valid amount"}), 400
-    if float(user.balance or 0) < amount:
+    if not debit(user, amount):
+        db.session.rollback()
         return jsonify({"status": "error", "message": "Insufficient balance"}), 400
 
-    user.balance = round(float(user.balance) - amount, 2)
     txn, chunks, utrs = record_txn(user.upi_id, f"BANK-{account_no}", amount)
     db.session.commit()
 
@@ -456,16 +472,16 @@ def merchant_settle():
     amount = parse_amount(data.get('amount'))
     pin = str(data.get('pin', '')).strip()
 
-    if pin != (user.upi_pin or ''):
+    if not user.upi_pin or pin != user.upi_pin:
         return jsonify({"status": "error", "message": "Incorrect UPI PIN"}), 403
     if not account_no or not ifsc:
         return jsonify({"status": "error", "message": "Account number and IFSC required"}), 400
     if amount is None:
         return jsonify({"status": "error", "message": "Enter a valid amount"}), 400
-    if float(user.balance or 0) < amount:
+    if not debit(user, amount):
+        db.session.rollback()
         return jsonify({"status": "error", "message": "Insufficient balance"}), 400
 
-    user.balance = round(float(user.balance) - amount, 2)
     user.bank_account = account_no
     user.ifsc_code = ifsc
     record_txn(user.upi_id, f"BANK-{account_no}", amount)

@@ -25,7 +25,7 @@ Python 3, Flask 3.0.0, SQLAlchemy, SQLite, HTML5, Jinja2, Tailwind CSS, JavaScri
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/adiityaverma/SplitPay.git
+git clone https://github.com/adiityavermaa/SplitPay.git
 cd SplitPay
 
 # 2. Create a virtual environment
@@ -43,7 +43,7 @@ venv\Scripts\activate.bat
 pip install -r requirements.txt
 ```
 
-The app serves HTTPS with a self-signed certificate (`ssl_context='adhoc'`), which needs the `cryptography` package. It must be listed in `requirements.txt`.
+The app serves HTTPS with a self-signed certificate (`ssl_context='adhoc'`), which needs the `cryptography` package. It is listed in `requirements.txt`.
 
 ## Run
 
@@ -86,7 +86,7 @@ pip install pytest
 pytest -v
 ```
 
-The current unit tests (`test_split.py`) cover the `split_amount` function only. They do **not** cover HTTP endpoints, bank/IFSC transfers, camera QR scanning, concurrency or the customer chunk view.
+`test_split.py` covers `split_amount`; `test_app.py` covers PIN checks, concurrent spending, VPA clashes, schema safety, the MDR cap, bank transfers and the customer chunk view (needs Playwright). Camera QR scanning is not tested.
 
 ## Project structure
 
@@ -94,6 +94,7 @@ The current unit tests (`test_split.py`) cover the `split_amount` function only.
 SplitPay/
 ├── app.py             # Flask app: routes, sessions, splitting, IST rollups, CSV
 ├── models.py          # SQLAlchemy models (users, transactions)
+├── test_app.py        # pytest app and browser tests
 ├── test_split.py      # pytest unit tests for split_amount
 ├── requirements.txt   # Python dependencies
 ├── templates/         # login.html, setup_pin.html, index.html, merchant.html
@@ -110,7 +111,7 @@ SplitPay/
 | `/api/merchant/received` | Received payments (polled every 4 s) |
 | `/api/merchant/stats` | Merchant statistics (polled every 10 s) |
 | `/api/merchant/settle` | Simulated payout |
-| `/api/merchant/export` | CSV export (`splitpay_received.csv`) |
+| `/api/merchant/export` | CSV export (`merchant_payments.csv`) |
 
 ## Known limitations
 
@@ -118,17 +119,14 @@ SplitPay/
 - Amounts are floats rounded to two decimals. Production systems should use integer paise or `Decimal`.
 - UTRs are randomly generated, so uniqueness is not guaranteed.
 - Demo security only: hard-coded OTP, unhashed PINs, a static `secret_key`, a self-signed certificate, no PIN-attempt limit and self-selected roles.
-- VPAs can collide if two phone numbers share the last four digits.
-- The customer chunk view may not render correctly. `index.html` splits the data on commas, while `app.py` stores JSON arrays and returns the key `splits` instead of `split_data`.
-- No MDR or fee calculation is implemented, and no fee savings are claimed.
+
+- The merchant MDR figure is hypothetical; no fee is charged or saved.
 
 ## Planned work
 
 - Hash PINs (PBKDF2 or bcrypt), move secrets to environment variables and add expiring OTPs
 - Use integer paise or `Decimal` for money
 - Store each chunk as its own ledger row with a status
-- Fix the chunk-view data format mismatch
-- Add automated end-to-end and concurrency tests
 - Add a configurable fee simulator and a ledger-vs-settlement reconciliation module
 
 ## License
